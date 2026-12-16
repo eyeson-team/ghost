@@ -35,8 +35,3 @@ client, err := ghost.NewClient(cfg, ghost.WithVideo(ghost.MediaDisabled))
 
 The rtp-packet stream is made available on the interface.
 
-## Development
-
-```sh
-$ make test # run the testsuite
-```
