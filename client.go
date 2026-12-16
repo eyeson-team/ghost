@@ -3,6 +3,7 @@ package ghost
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -51,6 +52,7 @@ type RTPWriter interface {
 }
 
 // ConnectedHandler called when connection succeeded. Providing tracks to write to.
+// A track is nil if its kind doesn't send (MediaRecvOnly, MediaDisabled).
 type ConnectedHandler func(connected bool, localVideoTrack RTPWriter, localAudioTrack RTPWriter)
 
 // MediaReceivedHandler called when a new rtp-Packet is available.
@@ -61,6 +63,17 @@ type TerminatedHandler func()
 
 // DataChannelReceivedHandler delegate for the data channel
 type DataChannelReceivedHandler func(data []byte)
+
+// MediaDirection sets how audio or video is negotiated, see WithAudio and
+// WithVideo. The zero value is MediaSendRecv.
+type MediaDirection int
+
+const (
+	MediaSendRecv MediaDirection = iota // send and receive (default)
+	MediaSendOnly                       // send only
+	MediaRecvOnly                       // receive only, no local track
+	MediaDisabled                       // not negotiated: no m-line, no local track
+)
 
 // EyesonClient call interface
 type EyesonClient interface {
@@ -96,7 +109,6 @@ type Client struct {
 	callID                     string
 	sfuCapable                 bool
 	sendPong                   bool
-	sendOnly                   bool
 	useH264Codec               bool
 	useAV1Codec                bool
 	useConfProtocol            bool
@@ -109,6 +121,10 @@ type Client struct {
 	logger                     gosepp.Logger
 	goseppOptions              []gosepp.CallOption
 	videoCodec                 string
+	audioDirection             MediaDirection
+	videoDirection             MediaDirection
+	audioTrack                 *webrtc.TrackLocalStaticRTP
+	videoTrack                 *webrtc.TrackLocalStaticRTP
 }
 
 // ClientOption following options pattern to specify options
@@ -117,9 +133,26 @@ type ClientOption func(*Client)
 
 // WithSendOnly signals the only outbound (client->server)
 // traffic is wanted
+//
+// Deprecated: Use WithAudio(MediaSendOnly) and WithVideo(MediaSendOnly).
 func WithSendOnly() ClientOption {
 	return func(h *Client) {
-		h.sendOnly = true
+		h.audioDirection = MediaSendOnly
+		h.videoDirection = MediaSendOnly
+	}
+}
+
+// WithAudio sets how audio is negotiated. Default: MediaSendRecv.
+func WithAudio(direction MediaDirection) ClientOption {
+	return func(h *Client) {
+		h.audioDirection = direction
+	}
+}
+
+// WithVideo sets how video is negotiated. Default: MediaSendRecv.
+func WithVideo(direction MediaDirection) ClientOption {
+	return func(h *Client) {
+		h.videoDirection = direction
 	}
 }
 
@@ -196,7 +229,8 @@ func WithInsecureSkipVerify() ClientOption {
 	}
 }
 
-// NewClient creates a new ghost client.
+// NewClient creates a new ghost client. It fails if audio and video are both
+// MediaDisabled.
 func NewClient(callInfo ClientConfigInterface, opts ...ClientOption) (EyesonClient, error) {
 
 	cl := &Client{
@@ -205,7 +239,6 @@ func NewClient(callInfo ClientConfigInterface, opts ...ClientOption) (EyesonClie
 		confID:              callInfo.GetConfID(),
 		sfuCapable:          true,
 		sendPong:            true,
-		sendOnly:            false,
 		useConfProtocol:     true,
 		sendMessagesViaSEPP: true,
 		logger:              &StdoutLogger{},
@@ -215,6 +248,10 @@ func NewClient(callInfo ClientConfigInterface, opts ...ClientOption) (EyesonClie
 
 	for _, opt := range opts {
 		opt(cl)
+	}
+
+	if cl.audioDirection == MediaDisabled && cl.videoDirection == MediaDisabled {
+		return nil, errors.New("no media: audio and video are both disabled")
 	}
 
 	if err := cl.initStack(cl.videoCodec); err != nil {
@@ -380,27 +417,19 @@ func (cl *Client) initStack(videoCodecMimeType string) error {
 		//log.Println("Negotiation needed")
 	})
 
-	videoTrack, videoTrackErr := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{MimeType: videoCodecMimeType}, "video", "pion")
-	if videoTrackErr != nil {
-		return videoTrackErr
+	videoTrack, err := addMedia(peerConnection, webrtc.RTPCodecTypeVideo, cl.videoDirection,
+		videoCodecMimeType, "video")
+	if err != nil {
+		return err
 	}
 
-	_, videoTrackErr = peerConnection.AddTrack(videoTrack)
-	if videoTrackErr != nil {
-		return videoTrackErr
+	audioTrack, err := addMedia(peerConnection, webrtc.RTPCodecTypeAudio, cl.audioDirection,
+		"audio/opus", "audio")
+	if err != nil {
+		return err
 	}
-
-	audioTrack, audioTrackErr := webrtc.NewTrackLocalStaticRTP(
-		webrtc.RTPCodecCapability{MimeType: "audio/opus"}, "audio", "pion")
-	if audioTrackErr != nil {
-		return audioTrackErr
-	}
-
-	_, audioTrackErr = peerConnection.AddTrack(audioTrack)
-	if audioTrackErr != nil {
-		return audioTrackErr
-	}
+	cl.videoTrack = videoTrack
+	cl.audioTrack = audioTrack
 
 	// Set the handler for ICE connection state
 	// This will notify you when the peer has connected/disconnected
@@ -409,7 +438,7 @@ func (cl *Client) initStack(videoCodecMimeType string) error {
 		switch connectionState {
 		case webrtc.ICEConnectionStateConnected:
 			if cl.connectedHandler != nil {
-				cl.connectedHandler(true, videoTrack, audioTrack)
+				cl.connectedHandler(true, asRTPWriter(videoTrack), asRTPWriter(audioTrack))
 			}
 		}
 	})
@@ -513,6 +542,46 @@ func (cl *Client) initStack(videoCodecMimeType string) error {
 	return nil
 }
 
+// addMedia adds a transceiver for kind according to direction. It returns
+// the local track if the direction sends, otherwise nil.
+func addMedia(pc *webrtc.PeerConnection, kind webrtc.RTPCodecType, direction MediaDirection,
+	mimeType, id string) (*webrtc.TrackLocalStaticRTP, error) {
+	switch direction {
+	case MediaRecvOnly:
+		_, err := pc.AddTransceiverFromKind(kind,
+			webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionRecvonly})
+		return nil, err
+	case MediaDisabled:
+		return nil, nil
+	}
+
+	track, err := webrtc.NewTrackLocalStaticRTP(
+		webrtc.RTPCodecCapability{MimeType: mimeType}, id, "pion")
+	if err != nil {
+		return nil, err
+	}
+	if direction == MediaSendOnly {
+		_, err = pc.AddTransceiverFromTrack(track,
+			webrtc.RTPTransceiverInit{Direction: webrtc.RTPTransceiverDirectionSendonly})
+	} else {
+		_, err = pc.AddTrack(track)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return track, nil
+}
+
+// asRTPWriter returns track as RTPWriter, or an untyped nil if track is nil.
+// A nil *TrackLocalStaticRTP stored in the interface would not compare equal
+// to nil.
+func asRTPWriter(track *webrtc.TrackLocalStaticRTP) RTPWriter {
+	if track == nil {
+		return nil
+	}
+	return track
+}
+
 func (cl *Client) createOffer() (string, error) {
 	offer, err := cl.peerConnection.CreateOffer(nil)
 	if err != nil {
@@ -554,11 +623,6 @@ func (cl *Client) createOffer() (string, error) {
 			}
 			newOffer = newOffer[:firstMLineIdx] + strings.Join(sAttribs, "\r\n") + "\r\n" + newOffer[firstMLineIdx:]
 		}
-	}
-
-	if cl.sendOnly {
-		// modify sendrecv -> sendonly
-		newOffer = strings.ReplaceAll(newOffer, "a=sendrecv", "a=sendonly")
 	}
 
 	return newOffer, nil
