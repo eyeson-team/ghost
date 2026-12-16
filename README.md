@@ -21,6 +21,16 @@ are connected it will shutdown after a short period of time. A common way to do
 so is to join with a participant using the web interface and mute your audio
 and video.
 
+## Media Direction
+
+Audio and video are sent and received by default. Change this per kind with
+`WithAudio` and `WithVideo`:
+
+```go
+// audio only
+client, err := ghost.NewClient(cfg, ghost.WithVideo(ghost.MediaDisabled))
+```
+
 ## Reader Interface
 
 The rtp-packet stream is made available on the interface.
