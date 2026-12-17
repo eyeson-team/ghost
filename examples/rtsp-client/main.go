@@ -274,7 +274,8 @@ func rtspClientExample(apiKeyOrGuestlink, rtspConnectURL, apiEndpoint, user,
 
 	clientOptions := []ghost.ClientOption{
 		ghost.WithCustomLogger(&Logger{}),
-		ghost.WithSendOnly(),
+		ghost.WithAudio(ghost.MediaSendOnly),
+		ghost.WithVideo(ghost.MediaSendOnly),
 	}
 	if len(customCAFileFlag) > 0 {
 		clientOptions = append(clientOptions, ghost.WithCustomCAFile(customCAFileFlag))
