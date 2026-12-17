@@ -64,6 +64,10 @@ type TerminatedHandler func()
 // DataChannelReceivedHandler delegate for the data channel
 type DataChannelReceivedHandler func(data []byte)
 
+// MemberlistHandler called on every memberlist update. An update is a delta:
+// members added and client ids removed since the last update.
+type MemberlistHandler func(update gosepp.MsgMemberlistData)
+
 // MediaDirection sets how audio or video is negotiated, see WithAudio and
 // WithVideo. The zero value is MediaSendRecv.
 type MediaDirection int
@@ -85,6 +89,7 @@ type EyesonClient interface {
 	SetDataChannelHandler(DataChannelReceivedHandler)
 	SetAudioReceivedHandler(MediaReceivedHandler)
 	SetVideoReceivedHandler(MediaReceivedHandler)
+	SetMemberlistHandler(MemberlistHandler)
 }
 
 // ClientConfigInterface extends the gosepp CallInfoInterface with methods to
@@ -118,6 +123,7 @@ type Client struct {
 	dataChannelReceivedHandler DataChannelReceivedHandler
 	videoReceivedHandler       MediaReceivedHandler
 	audioReceivedHandler       MediaReceivedHandler
+	memberlistHandler          MemberlistHandler
 	logger                     gosepp.Logger
 	goseppOptions              []gosepp.CallOption
 	videoCodec                 string
@@ -300,6 +306,19 @@ func (cl *Client) SetVideoReceivedHandler(handler MediaReceivedHandler) {
 	cl.videoReceivedHandler = handler
 }
 
+// SetMemberlistHandler forwards memberlist updates sent after the call is
+// accepted (none with WithNoConfProtocol). Set before Call(); runs on the
+// signaling goroutine, so a slow handler delays SDP updates.
+func (cl *Client) SetMemberlistHandler(handler MemberlistHandler) {
+	cl.memberlistHandler = handler
+}
+
+func (cl *Client) onMemberlist(update gosepp.MsgMemberlistData) {
+	if cl.memberlistHandler != nil {
+		cl.memberlistHandler(update)
+	}
+}
+
 // Call initiates a connection.
 func (cl *Client) Call() error {
 	// create our offer
@@ -348,6 +367,8 @@ func (cl *Client) initSig() error {
 			cl.terminatedHandler()
 		}
 	})
+
+	call.SetMemberlistHandler(cl.onMemberlist)
 
 	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/eyeson-team/gosepp/v3"
 	"github.com/pion/webrtc/v3"
 )
 
@@ -192,5 +193,31 @@ func TestWithSendOnly(t *testing.T) {
 	want = []string{"video recvonly", "audio sendonly"}
 	if got := offerSections(t, cl); !reflect.DeepEqual(got, want) {
 		t.Errorf("with WithVideo(MediaRecvOnly): sections = %q, want %q", got, want)
+	}
+}
+
+var _ EyesonClient = (*Client)(nil)
+
+// TestMemberlistHandler tests that memberlist updates reach the handler
+// unchanged, and that no handler is a no-op.
+func TestMemberlistHandler(t *testing.T) {
+	platform := "web"
+	update := gosepp.MsgMemberlistData{
+		CallID: "call",
+		Count:  2,
+		Add:    []gosepp.Member{{ClientID: "b", Platform: &platform}},
+		Del:    []string{"c"},
+		Media:  []gosepp.Media{{MediaID: "m", PlayID: "p"}},
+	}
+
+	cl := &Client{}
+	cl.onMemberlist(update)
+
+	var got []gosepp.MsgMemberlistData
+	cl.SetMemberlistHandler(func(u gosepp.MsgMemberlistData) { got = append(got, u) })
+	cl.onMemberlist(update)
+	want := []gosepp.MsgMemberlistData{update}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("handler got %+v, want %+v", got, want)
 	}
 }
