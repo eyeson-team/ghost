@@ -68,6 +68,9 @@ type DataChannelReceivedHandler func(data []byte)
 // members added and client ids removed since the last update.
 type MemberlistHandler func(update gosepp.MsgMemberlistData)
 
+// SourceUpdateHandler called when the podium layout changes.
+type SourceUpdateHandler func(update gosepp.MsgSourceUpdateData)
+
 // MediaDirection sets how audio or video is negotiated, see WithAudio and
 // WithVideo. The zero value is MediaSendRecv.
 type MediaDirection int
@@ -90,6 +93,7 @@ type EyesonClient interface {
 	SetAudioReceivedHandler(MediaReceivedHandler)
 	SetVideoReceivedHandler(MediaReceivedHandler)
 	SetMemberlistHandler(MemberlistHandler)
+	SetSourceUpdateHandler(SourceUpdateHandler)
 }
 
 // ClientConfigInterface extends the gosepp CallInfoInterface with methods to
@@ -124,6 +128,7 @@ type Client struct {
 	videoReceivedHandler       MediaReceivedHandler
 	audioReceivedHandler       MediaReceivedHandler
 	memberlistHandler          MemberlistHandler
+	sourceUpdateHandler        SourceUpdateHandler
 	logger                     gosepp.Logger
 	goseppOptions              []gosepp.CallOption
 	videoCodec                 string
@@ -319,6 +324,19 @@ func (cl *Client) onMemberlist(update gosepp.MsgMemberlistData) {
 	}
 }
 
+// SetSourceUpdateHandler forwards podium layout updates (none with
+// WithNoConfProtocol). Set before Call(); runs on the signaling goroutine, so
+// a slow handler delays SDP updates.
+func (cl *Client) SetSourceUpdateHandler(handler SourceUpdateHandler) {
+	cl.sourceUpdateHandler = handler
+}
+
+func (cl *Client) onSourceUpdate(update gosepp.MsgSourceUpdateData) {
+	if cl.sourceUpdateHandler != nil {
+		cl.sourceUpdateHandler(update)
+	}
+}
+
 // Call initiates a connection.
 func (cl *Client) Call() error {
 	// create our offer
@@ -369,6 +387,7 @@ func (cl *Client) initSig() error {
 	})
 
 	call.SetMemberlistHandler(cl.onMemberlist)
+	call.SetSourceUpdateHandler(cl.onSourceUpdate)
 
 	return nil
 }

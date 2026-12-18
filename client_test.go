@@ -221,3 +221,28 @@ func TestMemberlistHandler(t *testing.T) {
 		t.Errorf("handler got %+v, want %+v", got, want)
 	}
 }
+
+// TestSourceUpdateHandler tests that source updates reach the handler
+// unchanged, and that no handler is a no-op.
+func TestSourceUpdateHandler(t *testing.T) {
+	presenter := 1
+	update := gosepp.MsgSourceUpdateData{
+		CallID:       "call",
+		AudioSources: []int{0, 1},
+		VideoSources: []int{1},
+		Layout:       1,
+		Sources:      []string{"a", "b"},
+		PresenterSrc: &presenter,
+	}
+
+	cl := &Client{}
+	cl.onSourceUpdate(update)
+
+	var got []gosepp.MsgSourceUpdateData
+	cl.SetSourceUpdateHandler(func(u gosepp.MsgSourceUpdateData) { got = append(got, u) })
+	cl.onSourceUpdate(update)
+	want := []gosepp.MsgSourceUpdateData{update}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("handler got %+v, want %+v", got, want)
+	}
+}
