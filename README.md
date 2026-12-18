@@ -31,6 +31,25 @@ Audio and video are sent and received by default. Change this per kind with
 client, err := ghost.NewClient(cfg, ghost.WithVideo(ghost.MediaDisabled))
 ```
 
+## Memberlist and Layout Updates
+
+Set handlers before `Call()` to follow who is in the meeting and how the
+podium is laid out:
+
+```go
+client.SetMemberlistHandler(func(u gosepp.MsgMemberlistData) {
+	// u.Add, u.Del and u.Count describe the change since the last update
+})
+client.SetSourceUpdateHandler(func(u gosepp.MsgSourceUpdateData) {
+	// u.Layout, u.Sources, u.VideoSources, ...
+})
+```
+
+- Memberlist updates are deltas. Keep your own list if you need the full set.
+- Memberlist updates sent before the call is accepted are not delivered.
+- Handlers run on the signaling goroutine, so return quickly.
+- With `WithNoConfProtocol()` the server sends neither update.
+
 ## Reader Interface
 
 The rtp-packet stream is made available on the interface.
